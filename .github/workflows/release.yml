@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的标签（例如 v0.1.0）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: 打包并发布 Windows 端
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 单元测试
+        run: dotnet test windows/NextShare.Tests/NextShare.Tests.csproj -c Release --nologo
+
+      - name: 发布自包含可执行程序
+        run: >
+          dotnet publish windows/NextShare.App/NextShare.App.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishReadyToRun=false
+          -o publish
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $tag = '${{ github.event.inputs.tag }}'
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = '${{ github.ref_name }}' }
+          $version = $tag.TrimStart('v')
+          Compress-Archive -Path publish/* -DestinationPath "NextShare-$version-win-x64.zip"
+
+      - name: 创建发布并上传
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: NextShare ${{ github.event.inputs.tag || github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: NextShare-*-win-x64.zip
+          body: |
+            Windows 端为自包含可执行程序，解压后直接运行 `NextShare.App.exe`，无需安装 .NET。
+
+            HarmonyOS 端 HAP 由本地构建后附在本发布中（DevEco Studio 的 SDK 与签名材料无法在
+            公开 CI 上获取）。安装前需要与自己的签名重新签名，或使用自己的调试证书重新构建。

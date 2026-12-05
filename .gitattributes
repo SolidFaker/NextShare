@@ -1,0 +1,14 @@
+# 仓库内统一以 LF 存储；检出时按各平台默认（配合 core.autocrlf=input）
+* text=auto
+
+# 二进制资源禁止文本转换，避免损坏
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.p12 binary
+*.cer binary
+*.p7b binary
+*.zip binary
+*.hap binary

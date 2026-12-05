@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "与已配对的 Windows 共享键盘、鼠标与文本剪贴板"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "把本机键鼠转发到已配对的 Windows，并接收 Windows 的键鼠控制"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "NextShare"
+    },
+    {
+      "name": "clipboard_permission_reason",
+      "value": "用于在你开启同步后，与已配对的 Windows 双向同步文本剪贴板。你可以随时关闭同步。"
+    },
+    {
+      "name": "file_access_permission_reason",
+      "value": "用于读取你在文件管理器中复制到下载或文档目录的文件，并把它们发送到已配对的 Windows。"
+    },
+    {
+      "name": "control_device_permission_reason",
+      "value": "用于在你开启远程控制后，将已配对 Windows 的键盘、鼠标和滚轮操作转发到这台设备。你可以随时停止控制。"
+    },
+    {
+      "name": "background_connection_permission_reason",
+      "value": "用于在你明确开启后，退到后台时继续保持与已配对 Windows 的键鼠连接。你可以随时关闭，后台不会全局采集输入。"
+    }
+  ]
+}

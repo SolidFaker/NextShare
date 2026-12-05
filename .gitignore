@@ -1,0 +1,26 @@
+# ─── 依赖 / 包管理器缓存 ────────────────────────────────────────
+/node_modules
+/oh_modules
+
+# ─── 本机环境配置（每台机器不同，禁止入库）─────────────────────
+/local.properties
+/.idea
+/.clangd
+/.clang-format
+/.clang-tidy
+
+# ─── 构建产物 ──────────────────────────────────────────────────
+**/build
+/.hvigor
+.cxx
+**/.test
+/.appanalyzer
+/windows/**/bin
+/windows/**/obj
+**/TestResults
+/.vs
+
+# ─── 开发期临时产物（调试日志、截图、探针脚本）─────────────────
+/.tmp
+/.kimi-code
+*.user
