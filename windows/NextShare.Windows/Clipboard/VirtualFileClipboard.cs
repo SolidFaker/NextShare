@@ -22,6 +22,7 @@ public sealed class VirtualFileClipboard : IDisposable
     private const uint FdProgressUi = 0x00004000;
     private const uint FileAttributeNormal = 0x00000080;
     private const uint DropEffectCopy = 0x00000001;
+    private const int MaxDescriptorChars = 259;
 
     private readonly VirtualFileDataObject dataObject;
 
@@ -66,6 +67,59 @@ public sealed class VirtualFileClipboard : IDisposable
         public uint SizeLow;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
         public string FileName;
+    }
+
+    /// <summary>
+    /// 把对端给的相对路径整理成 Windows 描述符可用的形式：
+    /// 分隔符统一成 \、丢掉 . 与 ..、剔除非法字符，并保证不超过 cFileName 的长度上限。
+    /// </summary>
+    public static string SanitizeRelativeName(string name)
+    {
+        var segments = new List<string>();
+        foreach (string raw in name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string segment = raw.Trim();
+            if (segment.Length == 0 || segment is "." or "..")
+            {
+                continue;
+            }
+
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+            {
+                segment = segment.Replace(invalid, '_');
+            }
+
+            segments.Add(segment);
+        }
+
+        if (segments.Count == 0)
+        {
+            return "file";
+        }
+
+        string joined = string.Join('\\', segments);
+        // FILEDESCRIPTORW.cFileName 是 WCHAR[260]，含结尾 NUL 只能放 259 个字符。
+        while (joined.Length > MaxDescriptorChars)
+        {
+            string last = segments[^1];
+            int keep = last.Length - (joined.Length - MaxDescriptorChars);
+            if (keep <= 1)
+            {
+                segments.RemoveAt(segments.Count - 1);
+                if (segments.Count == 0)
+                {
+                    return "file";
+                }
+            }
+            else
+            {
+                segments[^1] = last[..keep];
+            }
+
+            joined = string.Join('\\', segments);
+        }
+
+        return joined;
     }
 
     /// <summary>构造 FILEGROUPDESCRIPTORW：4 字节条目数 + N 个 592 字节描述符。</summary>
@@ -136,6 +190,11 @@ public sealed class VirtualFileDataObject : ComDataObject
 
         if (format.cfFormat == FormatFileContents && format.lindex >= 0)
         {
+            if (format.lindex >= files.Count)
+            {
+                Marshal.ThrowExceptionForHR(unchecked((int)0x80040064)); // DV_E_LINDEX
+            }
+
             medium.tymed = TYMED.TYMED_ISTREAM;
             var stream = new RemoteFileStream(openContents(format.lindex), files[format.lindex].Size);
             medium.unionmember = Marshal.GetComInterfaceForObject(stream, typeof(IStream));
@@ -301,14 +360,25 @@ internal sealed class RemoteFileStream : IStream
 
     public void Read(byte[] pv, int cb, IntPtr pcbRead)
     {
-        int read;
-        try
+        int read = 0;
+        if (cb > 0)
         {
-            read = source.Read(pv, 0, cb);
-        }
-        catch (IOException)
-        {
-            read = 0;
+            try
+            {
+                read = source.Read(pv, 0, cb);
+            }
+            catch (Exception exception)
+            {
+                // 绝不能把网络失败当成"文件结束"返回 0：那会在用户毫无察觉的情况下
+                // 产出一个被截断的文件，看起来像"复制成功"。这里如实报错，
+                // 资源管理器会把这个条目标记为失败，用户至少知道哪儿出了问题。
+                if (pcbRead != IntPtr.Zero)
+                {
+                    Marshal.WriteInt32(pcbRead, 0);
+                }
+
+                throw new COMException(exception.Message, unchecked((int)0x8003001E)); // STG_E_READFAULT
+            }
         }
 
         if (pcbRead != IntPtr.Zero)
@@ -321,13 +391,23 @@ internal sealed class RemoteFileStream : IStream
 
     public void Seek(long dlibMove, int dwOrigin, IntPtr plibNewPosition)
     {
-        // Explorer 只会顺序读，不提供随机定位；记录下来只为满足接口约定。
-        position = dwOrigin switch
+        // 数据源按需拉取，可以任意定位：直接交给底层流，语义才是真的。
+        long target;
+        try
         {
-            1 => position + dlibMove,   // STREAM_SEEK_CUR
-            2 => length + dlibMove,     // STREAM_SEEK_END
-            _ => dlibMove
-        };
+            target = source.Seek(dlibMove, dwOrigin switch
+            {
+                1 => SeekOrigin.Current,   // STREAM_SEEK_CUR
+                2 => SeekOrigin.End,       // STREAM_SEEK_END
+                _ => SeekOrigin.Begin
+            });
+        }
+        catch (Exception exception)
+        {
+            throw new COMException(exception.Message, unchecked((int)0x8003001E));
+        }
+
+        position = target;
         if (plibNewPosition != IntPtr.Zero)
         {
             Marshal.WriteInt64(plibNewPosition, position);

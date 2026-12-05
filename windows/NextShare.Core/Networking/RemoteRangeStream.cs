@@ -59,14 +59,14 @@ public sealed class RemoteRangeStream : Stream
     public double AverageRttMs => averageRttMs;
 
     public override bool CanRead => true;
-    public override bool CanSeek => false;
+    public override bool CanSeek => true;
     public override bool CanWrite => false;
     public override long Length => size;
 
     public override long Position
     {
         get => nextOffset - (block.Length - blockOffset);
-        set => throw new NotSupportedException();
+        set => Seek(value, SeekOrigin.Begin);
     }
 
     public override int Read(byte[] buffer, int offset, int count)
@@ -161,7 +161,38 @@ public sealed class RemoteRangeStream : Stream
     {
     }
 
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    /// <summary>
+    /// 定位。读取方（资源管理器的粘贴引擎）可能先用 Stat 取长度、再 Seek 回到开头，
+    /// 早先只记录位置却不移动数据源，一旦真的 Seek 就会从错误的位置继续读，
+    /// 悄悄产出内容错位的文件。这里把在途块丢弃、把游标挪到目标位置，语义就正确了。
+    /// </summary>
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        long target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => Position + offset,
+            SeekOrigin.End => size + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin))
+        };
+        if (target < 0)
+        {
+            throw new IOException("试图移动到文件开头之前。");
+        }
+
+        if (target != Position)
+        {
+            // 已发出的块用不上了：直接丢掉，重新按新位置预取。
+            // 对端对迟到的范围请求会按超时清理，不会因此产生副作用。
+            inFlight.Clear();
+            block = ReadOnlyMemory<byte>.Empty;
+            blockOffset = 0;
+            nextOffset = target;
+            eof = false;
+        }
+
+        return Position;
+    }
 
     public override void SetLength(long value) => throw new NotSupportedException();
 

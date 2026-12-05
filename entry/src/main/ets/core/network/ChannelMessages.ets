@@ -1,3 +1,9 @@
+/** 待发送的文件：path 是沙箱副本，name 是对端看到的名称（可含相对路径）。 */
+export interface FileToSend {
+  path: string;
+  name: string;
+}
+
 export interface WorkerCommand {
   type: string;
   host?: string;
@@ -19,6 +25,8 @@ export interface WorkerCommand {
   baseDir?: string;
   /** 待发送文件的沙箱路径或 file URI。 */
   paths?: string[];
+  /** 带对端显示名的待发送清单（支持文件夹的相对路径）。 */
+  files?: FileToSend[];
   /** 要取回哪个已声明的传输。 */
   transferId?: number;
 }

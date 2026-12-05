@@ -410,6 +410,85 @@ napi_value InjectTestMouseMove(napi_env env, napi_callback_info info)
     return CreateInt32(env, result);
 }
 
+// HID usage（页 0x07）→ 鸿蒙 KeyCode。
+// 注入接口要的是鸿蒙 KeyCode（2000 起），而 Windows 端发的是 HID usage，
+// 直接把 HID 数值塞进去只会注入到完全无关的键上——这也是小键盘失效的原因。
+constexpr int32_t HidToKeyCode(uint16_t usage)
+{
+    // 字母 A-Z：0x04..0x1D
+    if (usage >= 0x04 && usage <= 0x1D) {
+        return KEYCODE_A + (usage - 0x04);
+    }
+    // 数字 1-9：0x1E..0x26，0：0x27
+    if (usage >= 0x1E && usage <= 0x26) {
+        return KEYCODE_1 + (usage - 0x1E);
+    }
+    switch (usage) {
+        case 0x27: return KEYCODE_0;
+        case 0x28: return KEYCODE_ENTER;
+        case 0x29: return KEYCODE_ESCAPE;
+        case 0x2A: return KEYCODE_DEL;
+        case 0x2B: return KEYCODE_TAB;
+        case 0x2C: return KEYCODE_SPACE;
+        case 0x2D: return KEYCODE_MINUS;
+        case 0x2E: return KEYCODE_EQUALS;
+        case 0x2F: return KEYCODE_LEFT_BRACKET;
+        case 0x30: return KEYCODE_RIGHT_BRACKET;
+        case 0x31: return KEYCODE_BACKSLASH;
+        case 0x33: return KEYCODE_SEMICOLON;
+        case 0x34: return KEYCODE_APOSTROPHE;
+        case 0x35: return KEYCODE_GRAVE;
+        case 0x36: return KEYCODE_COMMA;
+        case 0x37: return KEYCODE_PERIOD;
+        case 0x38: return KEYCODE_SLASH;
+        case 0x39: return KEYCODE_CAPS_LOCK;
+        case 0x46: return KEYCODE_SYSRQ;
+        case 0x47: return KEYCODE_SCROLL_LOCK;
+        case 0x48: return KEYCODE_BREAK;
+        case 0x49: return KEYCODE_INSERT;
+        case 0x4A: return KEYCODE_MOVE_HOME;
+        case 0x4B: return KEYCODE_PAGE_UP;
+        case 0x4C: return KEYCODE_FORWARD_DEL;
+        case 0x4D: return KEYCODE_MOVE_END;
+        case 0x4E: return KEYCODE_PAGE_DOWN;
+        case 0x4F: return KEYCODE_DPAD_RIGHT;
+        case 0x50: return KEYCODE_DPAD_LEFT;
+        case 0x51: return KEYCODE_DPAD_DOWN;
+        case 0x52: return KEYCODE_DPAD_UP;
+        case 0x53: return KEYCODE_NUM_LOCK;
+        // 小键盘：数字映射到主键区数字。
+        // 鸿蒙的 KEYCODE_NUMPAD_* 需要系统侧 NumLock 状态配合，注入时无人设置，
+        // 结果常被当成导航键；映射到主键区数字才能稳定输入数字。
+        case 0x54: return KEYCODE_SLASH;
+        case 0x55: return KEYCODE_STAR;
+        case 0x56: return KEYCODE_MINUS;
+        case 0x57: return KEYCODE_PLUS;
+        case 0x58: return KEYCODE_ENTER;
+        case 0x59: return KEYCODE_1;
+        case 0x5A: return KEYCODE_2;
+        case 0x5B: return KEYCODE_3;
+        case 0x5C: return KEYCODE_4;
+        case 0x5D: return KEYCODE_5;
+        case 0x5E: return KEYCODE_6;
+        case 0x5F: return KEYCODE_7;
+        case 0x60: return KEYCODE_8;
+        case 0x61: return KEYCODE_9;
+        case 0x62: return KEYCODE_0;
+        case 0x63: return KEYCODE_PERIOD;
+        case 0x65: return KEYCODE_MENU;
+        // 修饰键
+        case 0xE0: return KEYCODE_CTRL_LEFT;
+        case 0xE1: return KEYCODE_SHIFT_LEFT;
+        case 0xE2: return KEYCODE_ALT_LEFT;
+        case 0xE3: return KEYCODE_META_LEFT;
+        case 0xE4: return KEYCODE_CTRL_RIGHT;
+        case 0xE5: return KEYCODE_SHIFT_RIGHT;
+        case 0xE6: return KEYCODE_ALT_RIGHT;
+        case 0xE7: return KEYCODE_META_RIGHT;
+        default: return 0;
+    }
+}
+
 napi_value InjectKey(napi_env env, napi_callback_info info)
 {
     double keyCode = 0;
@@ -418,8 +497,19 @@ napi_value InjectKey(napi_env env, napi_callback_info info)
         return CreateInt32(env, INPUT_PARAMETER_ERROR);
     }
 
+    // 0x04~0xE7 一并给出字母/数字区间：F1-F12 单独判。
+    uint16_t usage = static_cast<uint16_t>(keyCode);
+    int32_t mapped = HidToKeyCode(usage);
+    if (mapped == 0 && usage >= 0x3A && usage <= 0x45) {
+        mapped = KEYCODE_F1 + (usage - 0x3A);
+    }
+    if (mapped == 0) {
+        // 未收录的按键明确返回参数错误，交给上层提示，而不是注入到错误的键上。
+        return CreateInt32(env, INPUT_PARAMETER_ERROR);
+    }
+
     std::lock_guard<std::mutex> lock(g_inputMutex);
-    int32_t result = InjectKeyCode(static_cast<int32_t>(keyCode), static_cast<int32_t>(action));
+    int32_t result = InjectKeyCode(mapped, static_cast<int32_t>(action));
     return CreateInt32(env, result);
 }
 

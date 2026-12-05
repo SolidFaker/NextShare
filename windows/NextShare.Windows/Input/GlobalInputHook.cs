@@ -246,6 +246,11 @@ public sealed class GlobalInputHook : IDisposable
             InputCaptured?.Invoke(new RemoteInputEvent(RemoteInputKind.Keyboard, hidKey,
                 isDown ? 1 : 2, 0, 0, 0));
         }
+        else
+        {
+            // 查表失败说明这个键当前没有映射；不再静默吞掉，交给系统按本地行为处理。
+            return CallNextHookEx(keyboardHook, code, wParam, lParam);
+        }
 
         return (IntPtr)1;
     }

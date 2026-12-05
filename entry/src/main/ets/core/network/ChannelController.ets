@@ -1,6 +1,6 @@
 import { ErrorEvent, MessageEvents, worker } from '@kit.ArkTS';
 import { PairingConfig } from '../security/PairingConfig';
-import { ChannelCallbacks, ChannelEvent, WorkerCommand } from './ChannelMessages';
+import { ChannelCallbacks, ChannelEvent, FileToSend, WorkerCommand } from './ChannelMessages';
 
 export class ChannelController {
   private channelWorker: worker.ThreadWorker;
@@ -77,8 +77,8 @@ export class ChannelController {
     this.post({ type: 'disconnect' });
   }
 
-  announceFiles(paths: string[]): void {
-    this.post({ type: 'announceFiles', paths });
+  announceFiles(files: FileToSend[]): void {
+    this.post({ type: 'announceFiles', files });
   }
 
   requestFiles(transferId: number): void {

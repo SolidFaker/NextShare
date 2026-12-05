@@ -67,7 +67,7 @@ public sealed class PairingServer : IAsyncDisposable
     public event Action<uint, long, long>? FileTransferProgress;
 
     /// <summary>已声明但尚未被取走的出站文件：transferId → 本地路径。</summary>
-    private readonly ConcurrentDictionary<uint, IReadOnlyList<string>> pendingOutbound = new();
+    private readonly ConcurrentDictionary<uint, IReadOnlyList<(string Path, string Name)>> pendingOutbound = new();
 
     /// <summary>对端已声明、本端尚未取走的清单。</summary>
     private readonly ConcurrentDictionary<uint, IReadOnlyList<FileTransferFile>> pendingInbound = new();
@@ -167,19 +167,40 @@ public sealed class PairingServer : IAsyncDisposable
 
         SecureSession current = GetConnectedSession();
         uint transferId = Interlocked.Increment(ref nextTransferId);
-        var files = new List<FileTransferFile>(paths.Count);
+        // 目录会被展开成文件清单，名称保留相对路径，对端据此还原结构。
+        var entries = new List<(string Path, string Name)>();
         foreach (string path in paths)
         {
+            if (Directory.Exists(path))
+            {
+                string root = new DirectoryInfo(path).Name;
+                foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    string relative = Path.GetRelativePath(path, file).Replace('\\', '/');
+                    entries.Add((file, $"{root}/{relative}"));
+                }
+
+                continue;
+            }
+
             var info = new FileInfo(path);
             if (!info.Exists)
             {
                 throw new FileTransferException("file_missing");
             }
 
-            files.Add(new FileTransferFile(info.Name, info.Length));
+            entries.Add((info.FullName, info.Name));
         }
 
-        pendingOutbound[transferId] = paths;
+        if (entries.Count == 0 || entries.Count > new FileTransferLimits().MaxFiles)
+        {
+            throw new FileTransferException("invalid_file_list");
+        }
+
+        var files = entries.Select(entry => new FileTransferFile(entry.Name,
+            new FileInfo(entry.Path).Length)).ToArray();
+
+        pendingOutbound[transferId] = entries;
         await current.SendMessageAsync(ProtocolMessageTypes.FileOffer, new
         {
             transferId,
@@ -264,15 +285,46 @@ public sealed class PairingServer : IAsyncDisposable
 
     public Task<InputAcknowledgement> SendKeyAsync(int hidKey, int action, CancellationToken cancellationToken = default)
     {
-        return SendInputEventAsync(ProtocolMessageTypes.Key,
-            eventId => new { eventId, keyCode = hidKey, action }, cancellationToken);
+        // 键鼠帧走二进制：JSON 每条要序列化+解析，输入是热路径，省掉这层开销。
+        return SendBinaryInputAsync(ProtocolCodec.InputKind.Key, silent: false,
+            eventId => ProtocolCodec.EncodeKeyInput(eventId, false, hidKey, (byte)action),
+            cancellationToken);
+    }
+
+    /// <summary>输入事件走二进制帧：[标记][类型][eventId][silent][载荷]。</summary>
+    private async Task<InputAcknowledgement> SendBinaryInputAsync(byte kind, bool silent,
+        Func<uint, byte[]> buildFrame, CancellationToken cancellationToken)
+    {
+        Interlocked.Exchange(ref lastInputAt, Stopwatch.GetTimestamp());
+        SecureSession current = GetConnectedSession();
+        uint eventId = Interlocked.Increment(ref nextInputEventId);
+        var completion = new TaskCompletionSource<InputAcknowledgement>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingInputAcks[eventId] = new PendingInputAck(Stopwatch.GetTimestamp(), completion);
+        try
+        {
+            await current.SendRawBinaryAsync(buildFrame(eventId), cancellationToken).ConfigureAwait(false);
+            if (silent)
+            {
+                return new InputAcknowledgement(eventId, 0, 0);
+            }
+
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            pendingInputAcks.TryRemove(eventId, out _);
+        }
     }
 
     public Task<InputAcknowledgement> SendMouseMoveAsync(double deltaX, double deltaY,
         CancellationToken cancellationToken = default)
     {
-        return SendInputEventAsync(ProtocolMessageTypes.MouseMove,
-            eventId => new { eventId, dx = deltaX, dy = deltaY }, cancellationToken);
+        return SendBinaryInputAsync(ProtocolCodec.InputKind.MouseMove, silent: false,
+            eventId => ProtocolCodec.EncodeMouseMoveInput(eventId, false,
+                (int)Math.Round(deltaX), (int)Math.Round(deltaY)),
+            cancellationToken);
     }
 
     /// <summary>
@@ -292,15 +344,15 @@ public sealed class PairingServer : IAsyncDisposable
         Interlocked.Exchange(ref lastInputAt, Stopwatch.GetTimestamp());
 
         uint eventId = Interlocked.Increment(ref nextInputEventId);
-        _ = SendWithoutAckAsync(current, ProtocolMessageTypes.MouseMove,
-            new { eventId, dx = deltaX, dy = deltaY, silent = true });
+        _ = SendWithoutAckAsync(current, ProtocolCodec.EncodeMouseMoveInput(eventId, true,
+            (int)Math.Round(deltaX), (int)Math.Round(deltaY)));
     }
 
-    private static async Task SendWithoutAckAsync(SecureSession current, string type, object payload)
+    private static async Task SendWithoutAckAsync(SecureSession current, byte[] frame)
     {
         try
         {
-            await current.SendMessageAsync(type, payload).ConfigureAwait(false);
+            await current.SendRawBinaryAsync(frame).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -318,15 +370,18 @@ public sealed class PairingServer : IAsyncDisposable
     public Task<InputAcknowledgement> SendMouseButtonAsync(int button, int action,
         CancellationToken cancellationToken = default)
     {
-        return SendInputEventAsync(ProtocolMessageTypes.MouseButton,
-            eventId => new { eventId, button, action }, cancellationToken);
+        return SendBinaryInputAsync(ProtocolCodec.InputKind.MouseButton, silent: false,
+            eventId => ProtocolCodec.EncodeMouseButtonInput(eventId, false, button, (byte)action),
+            cancellationToken);
     }
 
     public Task<InputAcknowledgement> SendMouseWheelAsync(double deltaX, double deltaY,
         CancellationToken cancellationToken = default)
     {
-        return SendInputEventAsync(ProtocolMessageTypes.MouseWheel,
-            eventId => new { eventId, deltaX, deltaY }, cancellationToken);
+        return SendBinaryInputAsync(ProtocolCodec.InputKind.MouseWheel, silent: false,
+            eventId => ProtocolCodec.EncodeMouseWheelInput(eventId, false,
+                (int)Math.Round(deltaX), (int)Math.Round(deltaY)),
+            cancellationToken);
     }
 
     public Task<InputAcknowledgement> SendReleaseAllAsync(CancellationToken cancellationToken = default)
@@ -756,12 +811,12 @@ public sealed class PairingServer : IAsyncDisposable
     /// <summary>对端请求取走某个已声明的传输：这时才真正开始流数据。</summary>
     private void ServeRequestedFiles(uint transferId)
     {
-        if (!pendingOutbound.TryRemove(transferId, out IReadOnlyList<string>? paths))
+        if (!pendingOutbound.TryRemove(transferId, out IReadOnlyList<(string Path, string Name)>? entries))
         {
             return;
         }
 
-        _ = ServeAsync(transferId, paths);
+        _ = ServeAsync(transferId, entries);
     }
 
     /// <summary>
@@ -769,7 +824,7 @@ public sealed class PairingServer : IAsyncDisposable
     /// 之前这条路径用 base64 + JSON，对端每条都要 JSON 解析 + 解码，
     /// 3.8 GB 的文件会把接收线程堵住，连心跳都被挤出超时。
     /// </summary>
-    private async Task ServeAsync(uint transferId, IReadOnlyList<string> paths)
+    private async Task ServeAsync(uint transferId, IReadOnlyList<(string Path, string Name)> entries)
     {
         if (GetConnectedSessionOrNull() is not { } current)
         {
@@ -778,20 +833,20 @@ public sealed class PairingServer : IAsyncDisposable
 
         try
         {
-            StatusChanged?.Invoke($"正在发送 {paths.Count} 个文件…");
+            StatusChanged?.Invoke($"正在发送 {entries.Count} 个文件…");
             const int pushChunkBytes = RemoteRangeStream.ChunkBytes;
             byte[] buffer = new byte[pushChunkBytes];
             long total = 0;
-            foreach (string path in paths)
+            foreach ((string path, string _) in entries)
             {
                 total += new FileInfo(path).Length;
             }
 
             long sent = 0;
             long lastReported = -1;
-            for (int fileIndex = 0; fileIndex < paths.Count; fileIndex++)
+            for (int fileIndex = 0; fileIndex < entries.Count; fileIndex++)
             {
-                await using var stream = new FileStream(paths[fileIndex], FileMode.Open, FileAccess.Read,
+                await using var stream = new FileStream(entries[fileIndex].Path, FileMode.Open, FileAccess.Read,
                     FileShare.Read, pushChunkBytes,
                     FileOptions.Asynchronous | FileOptions.SequentialScan);
                 long offset = 0;
@@ -821,7 +876,7 @@ public sealed class PairingServer : IAsyncDisposable
             await current.SendMessageAsync(ProtocolMessageTypes.FileDone, new { transferId })
                 .ConfigureAwait(false);
             FileTransferProgress?.Invoke(transferId, sent, total);
-            StatusChanged?.Invoke($"已发送 {paths.Count} 个文件。");
+            StatusChanged?.Invoke($"已发送 {entries.Count} 个文件。");
         }
         catch (Exception exception)
         {

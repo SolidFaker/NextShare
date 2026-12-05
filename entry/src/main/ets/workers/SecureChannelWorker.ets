@@ -8,7 +8,7 @@ import { BinaryChunk, FrameDecoder, MessageType, ProtocolCodec, ProtocolMessage 
 import { CertificateSecurity } from '../core/security/PairingConfig';
 import { PairingHandshake, PairingCrypto, PairingRejectedError, PairingTransport, PAIRING_SESSION } from '../core/security/PairingHandshake';
 import { mouseWheelController } from '../core/input/MouseWheelController';
-import { ChannelEvent, WorkerCommand } from '../core/network/ChannelMessages';
+import { ChannelEvent, FileToSend, WorkerCommand } from '../core/network/ChannelMessages';
 import { ClipboardCodec, ClipboardPayload } from '../core/clipboard/ClipboardCodec';
 import { OrderedMessagePipeline } from '../core/network/OrderedMessagePipeline';
 import { ChannelSession, FileEntry, FileSink, InputInjectionPort, SessionSink,
@@ -198,7 +198,7 @@ class SecureChannel {
   private nextTransferId = Math.floor(Math.random() * 1000000);
   private baseDir = '';
   private serveBuffer?: ArrayBuffer;
-  private readonly outbound: Map<number, string[]> = new Map();
+  private readonly outbound: Map<number, FileToSend[]> = new Map();
   private readonly outboundSizes: Map<number, number[]> = new Map();
   /** 每个传输里已经发完的文件序号，用于判断整批何时可以清理。 */
   private readonly servedFiles: Map<number, Set<number>> = new Map();
@@ -300,19 +300,19 @@ class SecureChannel {
   }
 
   /** 只声明"这边有这些文件"：不传数据，等对端发起 fileRequest。 */
-  async announceFiles(paths: string[]): Promise<void> {
+  async announceFiles(files: FileToSend[]): Promise<void> {
     if (!this.connected) {
       this.postError('尚未建立安全会话，不能发送文件。');
       return;
     }
-    if (paths.length === 0) {
+    if (files.length === 0) {
       return;
     }
 
     const transferId = ++this.nextTransferId;
     try {
-      const entries = this.describeFiles(paths);
-      this.outbound.set(transferId, paths);
+      const entries = this.describeFiles(files);
+      this.outbound.set(transferId, files);
       this.outboundSizes.set(transferId, entries.map((entry: FileEntry) => entry.size));
       this.servedBytes.set(transferId, 0);
       this.lastPercent.set(transferId, -1);
@@ -326,26 +326,26 @@ class SecureChannel {
     } catch (error) {
       this.outbound.delete(transferId);
       this.postError(`文件通知失败：${(error as Error).message}`);
-      this.releaseCopies(paths);
+      this.releaseCopies(files);
     }
   }
 
   /** 对端发来 fileRequest：这时才真正开始流数据。 */
   async serveFiles(transferId: number): Promise<void> {
-    const paths = this.outbound.get(transferId);
-    if (!paths) {
+    const files = this.outbound.get(transferId);
+    if (!files) {
       return;
     }
     this.outbound.delete(transferId);
 
     try {
-      const entries = this.describeFiles(paths);
+      const entries = this.describeFiles(files);
       this.postStatus(`正在发送 ${entries.length} 个文件…`);
 
       const buffer = new ArrayBuffer(ReceivedFileStore.CHUNK_BYTES);
-      for (let fileIndex = 0; fileIndex < paths.length; fileIndex++) {
+      for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
         const declaredSize = entries[fileIndex].size;
-        const handle = fs.openSync(paths[fileIndex], fs.OpenMode.READ_ONLY);
+        const handle = fs.openSync(files[fileIndex].path, fs.OpenMode.READ_ONLY);
         try {
           let offset = 0;
           // 按声明长度收口：ReadOptions.offset 是"文件位置"而不是缓冲区偏移，
@@ -387,7 +387,7 @@ class SecureChannel {
         // 会话已断开时无需再通知。
       }
     } finally {
-      this.releaseCopies(paths);
+      this.releaseCopies(files);
     }
   }
 
@@ -415,14 +415,14 @@ class SecureChannel {
    */
   async serveRange(transferId: number, fileIndex: number, offset: number,
     length: number): Promise<void> {
-    const paths = this.outbound.get(transferId);
+    const files = this.outbound.get(transferId);
     const sizes = this.outboundSizes.get(transferId);
-    if (!paths || !sizes || fileIndex < 0 || fileIndex >= paths.length || length <= 0) {
+    if (!files || !sizes || fileIndex < 0 || fileIndex >= files.length || length <= 0) {
       return;
     }
 
     try {
-      const handle = this.fileHandle(transferId, fileIndex, paths[fileIndex]);
+      const handle = this.fileHandle(transferId, fileIndex, files[fileIndex].path);
       const want = Math.min(length, ReceivedFileStore.CHUNK_BYTES);
       // 复用同一块缓冲区，避免每块都新分配一个 256 KiB 的 ArrayBuffer。
       if (!this.serveBuffer || this.serveBuffer.byteLength < want) {
@@ -439,7 +439,7 @@ class SecureChannel {
       this.reportProgress(transferId, actual);
 
       if (offset + actual >= sizes[fileIndex]) {
-        this.markFileServed(transferId, fileIndex, paths);
+        this.markFileServed(transferId, fileIndex, files);
       }
     } catch (error) {
       // 只上报，不清理：对端会根据超时重发同一范围，清理掉临时副本就再也救不回来了。
@@ -469,7 +469,7 @@ class SecureChannel {
   }
 
   /** 记录某个文件已发送完毕；整批文件的最后一块发完才清理临时副本与句柄。 */
-  private markFileServed(transferId: number, fileIndex: number, paths: string[]): void {
+  private markFileServed(transferId: number, fileIndex: number, files: FileToSend[]): void {
     let served = this.servedFiles.get(transferId);
     if (!served) {
       served = new Set<number>();
@@ -478,8 +478,8 @@ class SecureChannel {
     served.add(fileIndex);
 
     // 多文件时，第一个文件传完绝不能动其他文件的副本。
-    if (served.size >= paths.length) {
-      this.finishOutbound(transferId, paths);
+    if (served.size >= files.length) {
+      this.finishOutbound(transferId, files);
     }
   }
 
@@ -495,7 +495,7 @@ class SecureChannel {
   }
 
   /** 收尾：关闭句柄、清理临时副本与状态。 */
-  private finishOutbound(transferId: number, paths: string[]): void {
+  private finishOutbound(transferId: number, files: FileToSend[]): void {
     const prefix = `${transferId}:`;
     for (const key of Array.from(this.outboundHandles.keys())) {
       if (key.startsWith(prefix)) {
@@ -518,27 +518,28 @@ class SecureChannel {
     this.totalBytes.delete(transferId);
     this.lastPercent.delete(transferId);
     this.transferNames.delete(transferId);
-    this.releaseCopies(paths);
+    this.releaseCopies(files);
     if (name) {
       this.postStatus(`已发送 ${name}。`);
     }
   }
 
   /** 统计并校验待发送文件，供声明与流数据两处共用。 */
-  private describeFiles(paths: string[]): FileEntry[] {
+  private describeFiles(files: FileToSend[]): FileEntry[] {
     const entries: FileEntry[] = [];
-    for (const path of paths) {
-      const stat = fs.statSync(path);
-      entries.push({ name: ReceivedFileStore.sanitizeName(path), size: stat.size });
+    for (const file of files) {
+      const stat = fs.statSync(file.path);
+      // 名称直接沿用发送清单：文件夹会带相对路径，交给对端还原结构。
+      entries.push({ name: file.name, size: stat.size });
     }
     return entries;
   }
 
   /** 发送用的是 UI 复制进来的临时副本，用完就删，避免沙箱里越积越多。 */
-  private releaseCopies(paths: string[]): void {
-    for (const path of paths) {
+  private releaseCopies(files: FileToSend[]): void {
+    for (const file of files) {
       try {
-        fs.unlinkSync(path);
+        fs.unlinkSync(file.path);
       } catch (cleanupError) {
         // 文件可能已被清理。
       }
@@ -986,7 +987,7 @@ workerPort.onmessage = (event: MessageEvents) => {
       break;
     case 'announceFiles':
       // announceFiles 内部已捕获并上报所有失败，这里只需避免未处理的 Promise。
-      channel.announceFiles(command.paths ?? []).catch(() => {
+      channel.announceFiles(command.files ?? []).catch(() => {
       });
       break;
     case 'requestFiles':

@@ -1,4 +1,5 @@
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
+import { FileToSend } from '../network/ChannelMessages';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs, fileUri, Environment } from '@kit.CoreFileKit';
 
@@ -63,25 +64,38 @@ export class ClipboardSyncController {
   }
 
   /**
-   * 文件管理器复制文件时，剪贴板可能是 text/uri，也可能是一条 text/want
-   * （URI 藏在 Want 里），两种都要认，否则会静默什么也不做。
+   * 从剪贴板取出文件 URI。
+   *
+   * 系统给出的形态不止一种：最常见是一条 text/uri；也可能是一条 text/want
+   * （URI 藏在 Want 里）；多选复制时还可能把多个地址塞进同一条记录的文本里。
+   * 这些都认，否则会静默什么都不做。
    */
   private static collectFileUris(data: pasteboard.PasteData): string[] {
     const uris: string[] = [];
     for (let index = 0; index < data.getRecordCount(); index++) {
       const record = data.getRecord(index);
       if (record.mimeType === pasteboard.MIMETYPE_TEXT_URI && record.uri.length > 0) {
-        uris.push(record.uri);
+        ClipboardSyncController.pushUris(uris, record.uri);
         continue;
       }
       if (record.mimeType === pasteboard.MIMETYPE_TEXT_WANT) {
         const wantUri = record.want?.uri;
         if (typeof wantUri === 'string' && wantUri.length > 0) {
-          uris.push(wantUri);
+          ClipboardSyncController.pushUris(uris, wantUri);
         }
       }
     }
     return uris;
+  }
+
+  /** 一条记录里可能用换行拼了多个地址；逐个拆开，避免把整串当成一个路径。 */
+  private static pushUris(target: string[], raw: string): void {
+    for (const part of raw.split(/[\r\n]+/)) {
+      const uri = part.trim();
+      if (uri.length > 0) {
+        target.push(uri);
+      }
+    }
   }
 
   async publishCurrent(): Promise<void> {
@@ -159,7 +173,7 @@ export class ClipboardSyncController {
    * fileUri.getUriFromPath 把沙箱路径转成 URI。直接传路径会被当成 URI 解析，
    * 报出与真实原因无关的 "file exists"。
    */
-  async materialize(uris: string[], targetDir: string): Promise<string[]> {
+  async materialize(uris: string[], targetDir: string): Promise<FileToSend[]> {
     if (uris.length === 0) {
       return [];
     }
@@ -168,7 +182,7 @@ export class ClipboardSyncController {
     // 文件名会成为对端看到的文件名，不能带上去重前缀。
     const batchDir = `${targetDir}/${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
     ClipboardSyncController.ensureDirectory(batchDir);
-    const paths: string[] = [];
+    const files: FileToSend[] = [];
     const counts: Map<string, number> = new Map();
     for (let index = 0; index < uris.length; index++) {
       const uri = uris[index];
@@ -179,18 +193,29 @@ export class ClipboardSyncController {
       } catch (probeError) {
         isDirectory = false;
       }
-      if (isDirectory) {
-        throw new Error('暂不支持发送文件夹，请选择文件。');
+
+      // 顶层名会成为对端看到的名称，只在同一批内重名时才加序号。
+      let topName = ClipboardSyncController.fileNameOf(uri);
+      const sameName = counts.get(topName) ?? 0;
+      counts.set(topName, sameName + 1);
+      if (sameName > 0) {
+        topName = `${sameName + 1}-${topName}`;
       }
 
-      // 文件名会成为对端看到的文件名，只在同一批内重名时才加序号。
-      let name = ClipboardSyncController.fileNameOf(uri);
-      const sameName = counts.get(name) ?? 0;
-      counts.set(name, sameName + 1);
-      if (sameName > 0) {
-        name = `${sameName + 1}-${name}`;
+      if (isDirectory) {
+        // 文件夹按相对路径展开：对端据此还原目录结构。
+        const collected = await ClipboardSyncController.collectDirectory(uri, batchDir, topName);
+        if (collected.length === 0) {
+          // 空目录或读不到内容：明确报错，别让调用方以为发送成功。
+          throw new Error(`文件夹「${topName}」是空的，或没有读取权限。`);
+        }
+        for (const item of collected) {
+          files.push(item);
+        }
+        continue;
       }
-      const dest = `${batchDir}/${name}`;
+
+      const dest = `${batchDir}/${topName}`;
       try {
         await ClipboardSyncController.copyInto(uri, dest);
       } catch (error) {
@@ -201,9 +226,92 @@ export class ClipboardSyncController {
           `  error=${(error as Error).message}\n`);
         throw error as Error;
       }
-      paths.push(dest);
+      const single: FileToSend = { path: dest, name: topName };
+      files.push(single);
     }
-    return paths;
+    return files;
+  }
+
+  /**
+   * 递归展开一个目录：把每个文件复制进批次目录并保留相对路径，
+   * 返回的名称形如 `文件夹/子目录/文件.ext`，对端据此还原结构。
+   * 空目录不会被传输（虚拟文件剪贴板只描述文件）。
+   */
+  private static async collectDirectory(uri: string, batchDir: string,
+    topName: string): Promise<FileToSend[]> {
+    const collected: FileToSend[] = [];
+    // listFileSync 只认沙箱路径：先做一次 URI → 路径的转换，
+    // 否则列目录会直接抛错、被上面的 catch 吞掉，最终一个文件都收集不到。
+    const rootPath = ClipboardSyncController.toSandboxPath(uri);
+    let firstError = '';
+
+    const walk = async (currentPath: string, relative: string): Promise<void> => {
+      let names: string[] = [];
+      try {
+        names = fs.listFileSync(currentPath);
+      } catch (error) {
+        if (firstError.length === 0) {
+          firstError = `${(error as BusinessError).code} ${(error as Error).message}`;
+        }
+        return;
+      }
+
+      for (const name of names) {
+        const childPath = `${currentPath}/${name}`;
+        const childRelative = relative.length === 0 ? name : `${relative}/${name}`;
+        let isDirectory = false;
+        try {
+          isDirectory = fs.statSync(childPath).isDirectory();
+        } catch (error) {
+          isDirectory = false;
+        }
+
+        if (isDirectory) {
+          await walk(childPath, childRelative);
+          continue;
+        }
+
+        const displayName = `${topName}/${childRelative}`;
+        const dest = `${batchDir}/${displayName}`;
+        try {
+          ClipboardSyncController.ensureDirectory(dest.substring(0, dest.lastIndexOf('/')));
+          // 源已经是路径，直接按路径复制，省掉一次注定失败的 URI 尝试。
+          await ClipboardSyncController.copyPathInto(childPath, dest);
+          collected.push({ path: dest, name: displayName });
+        } catch (error) {
+          // 单个文件失败不连累整批，最后按实际收集到的清单发送。
+          ClipboardSyncController.appendLog(`${batchDir}/error.log`,
+            `[${new Date().toISOString()}] 跳过 ${childPath}: ${(error as Error).message}\n`);
+        }
+      }
+    };
+
+    await walk(rootPath, '');
+    if (collected.length === 0) {
+      ClipboardSyncController.appendLog(`${batchDir}/error.log`,
+        `[${new Date().toISOString()}] 目录展开为空 uri=${uri} path=${rootPath} ` +
+        `error=${firstError.length > 0 ? firstError : '(目录下没有文件)'}\n`);
+    }
+    return collected;
+  }
+
+  /** 把 URI 转成沙箱路径；转换失败就原样返回，交给后续调用报错。 */
+  private static toSandboxPath(uri: string): string {
+    try {
+      return new fileUri.FileUri(uri).path;
+    } catch (error) {
+      return uri;
+    }
+  }
+
+  /** 源是沙箱路径时的复制：先直接拷，失败再退回按流复制。 */
+  private static async copyPathInto(sourcePath: string, destPath: string): Promise<void> {
+    try {
+      fs.copyFileSync(sourcePath, destPath);
+      return;
+    } catch (error) {
+      ClipboardSyncController.copyByStream(sourcePath, destPath);
+    }
   }
 
   /** 记录一个可诊断的路径：转换成功就写真实路径，失败写错误码。 */

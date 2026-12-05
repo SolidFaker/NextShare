@@ -1,4 +1,5 @@
-import { BinaryChunk, FrameDecoder, MessageType, ProtocolCodec, ProtocolMessage } from '../protocol/Protocol';
+import { BinaryChunk, FrameDecoder, InputBinaryEvent, MessageType, ProtocolCodec,
+  ProtocolMessage } from '../protocol/Protocol';
 import { harmonyKeyCode } from '../input/HidKeyMap';
 import { ClipboardCodec, ClipboardPayload } from '../clipboard/ClipboardCodec';
 
@@ -31,6 +32,7 @@ export interface SessionSink {
   filesReceived?: (paths: string[]) => void;
   /** 对端声明了一组可取的文件；此时没有任何数据传输。 */
   filesOffered?: (transferId: number, files: FileEntry[]) => void;
+
   /** 对端请求取走已声明的文件；fileIndex<0 表示整体取用，否则只取该范围。 */
   filesRequested?: (transferId: number, fileIndex: number, offset: number, length: number) => void;
 }
@@ -142,6 +144,11 @@ export class ChannelSession {
 
     // 会话期间的二进制分块由本层解码器直接落盘：不占 JSON 序号，也不进消息队列。
     // 之前把回调挂在 PairingInbox 上，那是配对期专用的解码器，所以一块都没收到。
+    // 二进制键鼠帧同样在解码阶段直接注入，不经过 JSON 与消息队列。
+    this.decoder.onInputEvent = (event: InputBinaryEvent): void => {
+      this.handleBinaryInput(event);
+    };
+
     this.decoder.onBinaryChunk = (chunk: BinaryChunk): void => {
       try {
         this.applyBinaryChunk(chunk);
@@ -343,6 +350,44 @@ export class ChannelSession {
   /** 收到二进制文件块：直接写盘，帧序即落盘序。 */
   applyBinaryChunk(chunk: BinaryChunk): void {
     this.files?.appendBytes(chunk.transferId, chunk.fileIndex, chunk.offset, chunk.data);
+  }
+
+  /** 二进制键鼠帧：注入后按 silent 决定是否回执。 */
+  private handleBinaryInput(event: InputBinaryEvent): void {
+    if (event.kind === ProtocolCodec.INPUT_MOUSE_WHEEL) {
+      this.input.mouseWheel(event.dx, event.dy)
+        .then((result: number) => {
+          if (!event.silent) {
+            this.sendInputAck(event.eventId, result).catch(() => {
+            });
+          }
+        })
+        .catch(() => {
+        });
+      return;
+    }
+
+    let result = 0;
+    if (event.kind === ProtocolCodec.INPUT_KEY) {
+      result = this.input.key(event.keyCode, event.action);
+    } else if (event.kind === ProtocolCodec.INPUT_MOUSE_MOVE) {
+      result = this.input.mouseMove(event.dx, event.dy);
+      if (result !== 0) {
+        this.moveFailureStreak++;
+        if (this.moveFailureStreak === ChannelSession.MOVE_FAILURE_ALERT) {
+          this.sink.error(`鼠标移动已连续 ${this.moveFailureStreak} 次注入失败（${result}）。`);
+        }
+      } else {
+        this.moveFailureStreak = 0;
+      }
+    } else if (event.kind === ProtocolCodec.INPUT_MOUSE_BUTTON) {
+      result = this.input.mouseButton(event.button, event.action);
+    }
+
+    if (!event.silent) {
+      this.sendInputAck(event.eventId, result).catch(() => {
+      });
+    }
   }
 
   /**

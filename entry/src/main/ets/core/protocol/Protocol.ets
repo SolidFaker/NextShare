@@ -52,6 +52,12 @@ export class ProtocolCodec {
   static readonly CURRENT_VERSION: number = 2;
   /** 二进制分块帧：首字节标记 + 传输号(4) + 文件序号(4) + 偏移(8)。 */
   static readonly BINARY_MARKER: number = 0;
+  static readonly INPUT_MARKER: number = 1;
+  static readonly INPUT_HEADER_BYTES: number = 7;
+  static readonly INPUT_KEY: number = 1;
+  static readonly INPUT_MOUSE_MOVE: number = 2;
+  static readonly INPUT_MOUSE_BUTTON: number = 3;
+  static readonly INPUT_MOUSE_WHEEL: number = 4;
   static readonly BINARY_HEADER_BYTES: number = 17;
   /** 帧上限：文件块走二进制后不再受 base64 膨胀约束，256 KiB 让每块固定开销摊薄 4 倍。 */
   static readonly MAX_PAYLOAD_BYTES: number = 256 * 1024;
@@ -113,6 +119,35 @@ export class ProtocolCodec {
     frame[at + 3] = value & 0xFF;
   }
 
+  /** 解析二进制键鼠帧：[标记][类型][eventId(4)][silent(1)][载荷]。 */
+  static decodeInputFrame(payload: Uint8Array): InputBinaryEvent {
+    const kind = payload[1];
+    const eventId = ProtocolCodec.readUint32(payload, 2);
+    const silent = payload[6] === 1;
+    const body = ProtocolCodec.INPUT_HEADER_BYTES;
+    const event: InputBinaryEvent = {
+      kind, eventId, silent, keyCode: 0, action: 0, dx: 0, dy: 0, button: 0
+    };
+
+    if (kind === ProtocolCodec.INPUT_KEY && payload.length >= body + 3) {
+      event.keyCode = (payload[body] << 8) + payload[body + 1];
+      event.action = payload[body + 2];
+    } else if ((kind === ProtocolCodec.INPUT_MOUSE_MOVE ||
+      kind === ProtocolCodec.INPUT_MOUSE_WHEEL) && payload.length >= body + 8) {
+      event.dx = ProtocolCodec.readInt32(payload, body);
+      event.dy = ProtocolCodec.readInt32(payload, body + 4);
+    } else if (kind === ProtocolCodec.INPUT_MOUSE_BUTTON && payload.length >= body + 2) {
+      event.button = payload[body];
+      event.action = payload[body + 1];
+    }
+    return event;
+  }
+
+  private static readInt32(source: Uint8Array, at: number): number {
+    const value = ProtocolCodec.readUint32(source, at);
+    return value >= 0x80000000 ? value - 0x100000000 : value;
+  }
+
   /** 解析二进制分块：标记(1) + 传输号(4) + 文件序号(4) + 偏移(8) + 数据。 */
   static decodeBinaryChunk(payload: Uint8Array): BinaryChunk {
     const transferId = ProtocolCodec.readUint32(payload, 1);
@@ -157,6 +192,18 @@ export class ProtocolCodec {
   }
 }
 
+/** 二进制键鼠事件：和文件块共用二进制外框，靠首字节区分。 */
+export interface InputBinaryEvent {
+  kind: number;
+  eventId: number;
+  silent: boolean;
+  keyCode: number;
+  action: number;
+  dx: number;
+  dy: number;
+  button: number;
+}
+
 /** 收到的二进制文件块。 */
 export interface BinaryChunk {
   transferId: number;
@@ -169,6 +216,8 @@ export class FrameDecoder {
   private buffer: Uint8Array = new Uint8Array(0);
   /** 二进制分块不走 JSON 解析，直接交给上层落盘；帧序由解码顺序保证。 */
   onBinaryChunk?: (chunk: BinaryChunk) => void;
+  /** 二进制键鼠事件，同样不走 JSON 解析。 */
+  onInputEvent?: (event: InputBinaryEvent) => void;
 
   reset(): void {
     this.buffer = new Uint8Array(0);
@@ -205,6 +254,8 @@ export class FrameDecoder {
       const payload = this.buffer.slice(offset + 4, offset + 4 + payloadSize);
       if (payload.length > 0 && payload[0] === ProtocolCodec.BINARY_MARKER) {
         this.onBinaryChunk?.(ProtocolCodec.decodeBinaryChunk(payload));
+      } else if (payload.length > 0 && payload[0] === ProtocolCodec.INPUT_MARKER) {
+        this.onInputEvent?.(ProtocolCodec.decodeInputFrame(payload));
       } else {
         messages.push(ProtocolCodec.decodePayload(payload));
       }

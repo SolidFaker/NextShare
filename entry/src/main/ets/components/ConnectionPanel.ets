@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Settings } from '../common/Settings';
 import { ChannelController } from '../core/network/ChannelController';
+import { FileToSend } from '../core/network/ChannelMessages';
 import { PairingConfigValidator } from '../core/security/PairingConfig';
 import { PairingCredentialStore } from '../core/security/PairingCredentialStore';
 import { DiscoveryClient, DiscoveredDevice } from '../core/network/DiscoveryClient';
@@ -286,9 +287,17 @@ export struct ConnectionPanel {
       }
     }
 
-    const paths = await this.clipboardSync.materialize(uris, `${context.filesDir}/outgoing`);
-    this.clipboardStatus = `已通知 Windows：${paths.length} 个文件，粘贴时才会传过去。`;
-    this.channel?.announceFiles(paths);
+    const files = await this.clipboardSync.materialize(uris, `${context.filesDir}/outgoing`);
+    if (files.length === 0) {
+      this.clipboardStatus = '没有可发送的文件：文件夹为空或没有读取权限。';
+      return;
+    }
+
+    const folders = files.filter((file: FileToSend) => file.name.indexOf('/') >= 0).length;
+    this.clipboardStatus = folders > 0
+      ? `已通知 Windows：${files.length} 个文件（含文件夹），粘贴时才会传过去。`
+      : `已通知 Windows：${files.length} 个文件，粘贴时才会传过去。`;
+    this.channel?.announceFiles(files);
   }
 
   /** 用户点了"接收"：这时才向 Windows 索要数据。 */

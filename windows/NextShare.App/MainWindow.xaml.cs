@@ -485,8 +485,10 @@ public partial class MainWindow : Window
 
             try
             {
+                // 名称里可能带相对路径（对端复制的是文件夹），交给资源管理器还原目录结构。
                 VirtualFile[] files = announcement.Files
-                    .Select(file => new VirtualFile(file.Name, file.Size))
+                    .Select(file => new VirtualFile(
+                        VirtualFileClipboard.SanitizeRelativeName(file.Name), file.Size))
                     .ToArray();
                 virtualClipboard?.Dispose();
                 virtualClipboard = new VirtualFileClipboard(files, index =>

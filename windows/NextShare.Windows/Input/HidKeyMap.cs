@@ -97,7 +97,15 @@ public static class HidKeyMap
 
         // 不同键盘/驱动对个别按键的扩展标志上报并不一致（例如 PrintScreen 走的是
         // E0 2A E0 37 两段 make code）。退回不带标志的槽位，避免整键被静默吞掉。
-        return Capture.TryGetValue(virtualKey, out hidKey);
+        if (Capture.TryGetValue(virtualKey, out hidKey))
+        {
+            return true;
+        }
+
+        // 最后再试一次扩展槽位：小键盘在 NumLock 关闭时会发出**不带扩展标志**的
+        // 方向键/Home/End 等 VK（0x21-0x28），而表里只登记了扩展槽位。
+        // 不回退的话这些键会被钩子当成未映射直接吞掉。
+        return Capture.TryGetValue(virtualKey | ExtendedFlag, out hidKey);
     }
 
     public static bool TryGetWindowsKey(int hidKey, out WindowsKey windowsKey)

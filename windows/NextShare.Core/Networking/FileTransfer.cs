@@ -8,7 +8,8 @@ namespace NextShare.Core.Networking;
 /// </summary>
 public sealed record FileTransferLimits
 {
-    public int MaxFiles { get; init; } = 16;
+    // 文件夹会展开成很多文件，上限放宽到能容纳常见目录。
+    public int MaxFiles { get; init; } = 2048;
 
     /// <summary>单帧原始字节数。base64 后会膨胀约 33%，24 KiB 仍远低于 64 KiB 的帧上限。</summary>
     public int ChunkBytes { get; init; } = 24 * 1024;

@@ -58,6 +58,19 @@ public static class ProtocolCodec
     /// <summary>二进制分块帧的首字节标记；JSON 载荷必以 '{' 开头，不会冲突。</summary>
     public const byte BinaryFrameMarker = 0x00;
 
+    /// <summary>输入事件帧的标记：和文件块共用二进制外框，靠首字节区分。</summary>
+    public const byte InputFrameMarker = 0x01;
+
+    public const byte InputHeaderBytes = 7;
+
+    public static class InputKind
+    {
+        public const byte Key = 1;
+        public const byte MouseMove = 2;
+        public const byte MouseButton = 3;
+        public const byte MouseWheel = 4;
+    }
+
     /// <summary>二进制分块头长度：标记 + 传输号(4) + 文件序号(4) + 偏移(8)。</summary>
     public const int BinaryHeaderBytes = 17;
 
@@ -180,6 +193,48 @@ public static class ProtocolCodec
         System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(frame.AsSpan(9), offset);
         data.CopyTo(frame.AsSpan(BinaryHeaderBytes));
         return frame;
+    }
+
+    /// <summary>[标记][类型][eventId(4)][silent(1)][载荷]</summary>
+    private static byte[] EncodeInputFrame(byte kind, uint eventId, bool silent, ReadOnlySpan<byte> body)
+    {
+        byte[] frame = new byte[InputHeaderBytes + body.Length];
+        frame[0] = InputFrameMarker;
+        frame[1] = kind;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(2), eventId);
+        frame[6] = silent ? (byte)1 : (byte)0;
+        body.CopyTo(frame.AsSpan(InputHeaderBytes));
+        return frame;
+    }
+
+    public static byte[] EncodeKeyInput(uint eventId, bool silent, int keyCode, byte action)
+    {
+        byte[] body = new byte[3];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(body, (ushort)keyCode);
+        body[2] = action;
+        return EncodeInputFrame(InputKind.Key, eventId, silent, body);
+    }
+
+    public static byte[] EncodeMouseMoveInput(uint eventId, bool silent, int deltaX, int deltaY)
+    {
+        byte[] body = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(body, deltaX);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(body.AsSpan(4), deltaY);
+        return EncodeInputFrame(InputKind.MouseMove, eventId, silent, body);
+    }
+
+    public static byte[] EncodeMouseButtonInput(uint eventId, bool silent, int button, byte action)
+    {
+        byte[] body = [(byte)button, action];
+        return EncodeInputFrame(InputKind.MouseButton, eventId, silent, body);
+    }
+
+    public static byte[] EncodeMouseWheelInput(uint eventId, bool silent, int deltaX, int deltaY)
+    {
+        byte[] body = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(body, deltaX);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(body.AsSpan(4), deltaY);
+        return EncodeInputFrame(InputKind.MouseWheel, eventId, silent, body);
     }
 
     public static bool TryDecodeBinaryChunk(ReadOnlySpan<byte> payload, out BinaryChunk? chunk)

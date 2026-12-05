@@ -82,6 +82,62 @@ public sealed class VirtualFileDataObjectTests
         Assert.AreNotEqual(0, dataObject.QueryGetData(ref format));
     }
 
+    /// <summary>
+    /// 拉数据失败时必须让资源管理器看到错误。早先这里把任何 IO 异常都当成"读到末尾"返回 0，
+    /// 结果是用户拿到一个被截断的文件，而界面上一切正常——比直接失败糟得多。
+    /// </summary>
+    [TestMethod]
+    public void ReadFailureIsNotReportedAsEndOfStream()
+    {
+        var dataObject = new VirtualFileDataObject(
+            [new VirtualFile("远端.bin", 1024)],
+            _ => new FailingStream());
+        FORMATETC format = new()
+        {
+            cfFormat = VirtualFileDataObject.FormatFileContents,
+            dwAspect = DVASPECT.DVASPECT_CONTENT,
+            lindex = 0,
+            ptd = IntPtr.Zero,
+            tymed = TYMED.TYMED_ISTREAM
+        };
+
+        dataObject.GetData(ref format, out STGMEDIUM medium);
+        var stream = (IStream)Marshal.GetObjectForIUnknown(medium.unionmember);
+        try
+        {
+            var read = new byte[16];
+            COMException exception = Assert.ThrowsExactly<COMException>(() => stream.Read(read, read.Length, IntPtr.Zero));
+            Assert.AreEqual(unchecked((int)0x8003001E), exception.HResult); // STG_E_READFAULT
+        }
+        finally
+        {
+            Marshal.Release(medium.unionmember);
+        }
+    }
+
+    /// <summary>读的时候抛 IOException，模拟链路中途中断。</summary>
+    private sealed class FailingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => 1024;
+        public override long Position { get; set; }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new IOException("range_timeout@65536");
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     [TestMethod]
     public void PreferredDropEffectIsCopy()
     {

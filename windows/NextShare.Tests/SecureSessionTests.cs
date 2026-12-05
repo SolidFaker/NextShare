@@ -141,11 +141,13 @@ public sealed class SecureSessionTests
 
         await using var client = await TestClient.ConnectAsync(server, timeout.Token);
         Task<InputAcknowledgement> inputTask = server.SendKeyAsync(4, 1, timeout.Token);
-        ProtocolMessage key = await client.ReadAsync(timeout.Token);
-        Assert.AreEqual(ProtocolMessageTypes.Key, key.Type);
-        uint eventId = key.Payload.GetProperty("eventId").GetUInt32();
-        Assert.AreEqual(4, key.Payload.GetProperty("keyCode").GetInt32());
-        Assert.AreEqual(1, key.Payload.GetProperty("action").GetInt32());
+        byte[] key = await client.ReadPayloadAsync(timeout.Token);
+        Assert.AreEqual(ProtocolCodec.InputFrameMarker, key[0]);
+        Assert.AreEqual(ProtocolCodec.InputKind.Key, key[1]);
+        uint eventId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(key.AsSpan(2));
+        Assert.AreEqual((byte)0, key[6]);
+        Assert.AreEqual(4, System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(key.AsSpan(7)));
+        Assert.AreEqual((byte)1, key[9]);
 
         await client.SendAsync(ProtocolMessageTypes.InputAck, 2,
             new { eventId, result = 0 }, timeout.Token);
@@ -174,11 +176,12 @@ public sealed class SecureSessionTests
         {
             Task<InputAcknowledgement> inputTask = server.SendKeyAsync(
                 events[index].KeyCode, events[index].Action, timeout.Token);
-            ProtocolMessage key = await client.ReadAsync(timeout.Token);
-            Assert.AreEqual(ProtocolMessageTypes.Key, key.Type);
-            Assert.AreEqual(events[index].KeyCode, key.Payload.GetProperty("keyCode").GetInt32());
-            Assert.AreEqual(events[index].Action, key.Payload.GetProperty("action").GetInt32());
-            uint eventId = key.Payload.GetProperty("eventId").GetUInt32();
+            byte[] key = await client.ReadPayloadAsync(timeout.Token);
+            Assert.AreEqual(ProtocolCodec.InputKind.Key, key[1]);
+            Assert.AreEqual(events[index].KeyCode,
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(key.AsSpan(7)));
+            Assert.AreEqual((byte)events[index].Action, key[9]);
+            uint eventId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(key.AsSpan(2));
             await client.SendAsync(ProtocolMessageTypes.InputAck, (uint)(index + 2),
                 new { eventId, result = 0 }, timeout.Token);
             InputAcknowledgement acknowledgement = await inputTask.WaitAsync(timeout.Token);
@@ -505,19 +508,19 @@ public sealed class SecureSessionTests
         await using var client = await TestClient.ConnectAsync(server, timeout.Token);
 
         // 连续移动走 fire-and-forget：不等回执，并显式标记 silent 让对端也不回执。
-        server.QueueMouseMove(3.5, -2.5);
-
-        ProtocolMessage move = await client.ReadAsync(timeout.Token);
-        Assert.AreEqual(ProtocolMessageTypes.MouseMove, move.Type);
-        Assert.AreEqual(3.5, move.Payload.GetProperty("dx").GetDouble());
-        Assert.AreEqual(-2.5, move.Payload.GetProperty("dy").GetDouble());
-        Assert.IsTrue(move.Payload.GetProperty("silent").GetBoolean());
+        // 用整数位移，避免 Math.Round 的银行家舍入影响断言。
+        server.QueueMouseMove(4, -3);
+        byte[] move = await client.ReadPayloadAsync(timeout.Token);
+        Assert.AreEqual(ProtocolCodec.InputKind.MouseMove, move[1]);
+        Assert.AreEqual((byte)1, move[6], "移动帧应标记 silent，对端据此不回执");
+        Assert.AreEqual(4, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(move.AsSpan(7)));
+        Assert.AreEqual(-3, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(move.AsSpan(11)));
 
         // 不回执也不影响后续交互：按键照常收到并拿到回执。
         Task<InputAcknowledgement> keyTask = server.SendKeyAsync(4, 1, timeout.Token);
-        ProtocolMessage key = await client.ReadAsync(timeout.Token);
-        Assert.AreEqual(ProtocolMessageTypes.Key, key.Type);
-        uint eventId = key.Payload.GetProperty("eventId").GetUInt32();
+        byte[] key = await client.ReadPayloadAsync(timeout.Token);
+        Assert.AreEqual(ProtocolCodec.InputKind.Key, key[1]);
+        uint eventId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(key.AsSpan(2));
         await client.SendAsync(ProtocolMessageTypes.InputAck, 2, new { eventId, result = 0 }, timeout.Token);
 
         Assert.AreEqual(0, (await keyTask.WaitAsync(timeout.Token)).Result);
@@ -722,6 +725,12 @@ public sealed class SecureSessionTests
         internal Task<ProtocolMessage> ReadAsync(CancellationToken cancellationToken)
         {
             return ProtocolCodec.ReadFrameAsync(tls, cancellationToken);
+        }
+
+        /// <summary>读取原始帧载荷：二进制键鼠帧不是 JSON，不能走 ReadFrameAsync。</summary>
+        internal Task<byte[]> ReadPayloadAsync(CancellationToken cancellationToken)
+        {
+            return ProtocolCodec.ReadPayloadAsync(tls, cancellationToken);
         }
 
         internal Task SendAsync<T>(string type, uint sequence, T payload, CancellationToken cancellationToken)

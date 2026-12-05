@@ -58,8 +58,14 @@ export class ReceivedFileStore implements FileSink {
     const transfer: IncomingTransfer = { directory, entries: [], files: [], written: [] };
     try {
       for (const file of files) {
-        const name = ReceivedFileStore.sanitizeName(file.name);
+        // 名称可能带相对路径（对端复制的是文件夹），保留层级并逐段清理。
+        const name = ReceivedFileStore.sanitizeRelativePath(file.name);
         const path = `${directory}/${name}`;
+        const parent = path.substring(0, path.lastIndexOf('/'));
+        if (parent.length > directory.length) {
+          fs.mkdirSync(parent, true);
+        }
+
         const handle = fs.openSync(path,
           fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
         transfer.entries.push({ name, size: file.size, path });
@@ -235,6 +241,22 @@ export class ReceivedFileStore implements FileSink {
     fs.mkdirSync(directory, true);
   }
 
+  /**
+   * 保留相对层级，但逐段清理：丢弃空段与 ..，剔除控制字符，
+   * 避免对端用 ../ 之类把文件写到接收目录之外。
+   */
+  static sanitizeRelativePath(name: string): string {
+    const segments: string[] = [];
+    for (const raw of name.split(/[\\\\/]/)) {
+      const segment = ReceivedFileStore.sanitizeName(raw);
+      if (segment === 'file' && (raw.trim().length === 0 || raw.trim() === '.' || raw.trim() === '..')) {
+        continue;
+      }
+      segments.push(segment);
+    }
+    return segments.length === 0 ? 'file' : segments.join('/');
+  }
+
   /** 只保留文件名，剔除路径分隔符，避免写到目标目录之外。 */
   static sanitizeName(name: string): string {
     const segments = name.split(/[\\/]/);
@@ -261,7 +283,17 @@ export class ReceivedFileStore implements FileSink {
     try {
       const names = fs.listFileSync(directory);
       for (const name of names) {
-        fs.unlinkSync(`${directory}/${name}`);
+        const path = `${directory}/${name}`;
+        try {
+          // 文件夹传输会在这里建出子目录，要递归删干净。
+          if (fs.statSync(path).isDirectory()) {
+            ReceivedFileStore.removeDirectory(path);
+            continue;
+          }
+        } catch (error) {
+          // 拿不到元数据就按文件处理。
+        }
+        fs.unlinkSync(path);
       }
       fs.rmdirSync(directory);
     } catch (error) {
@@ -271,5 +303,6 @@ export class ReceivedFileStore implements FileSink {
 
   /** 与帧上限对齐：256 KiB 帧减 17 字节二进制头。 */
   static readonly CHUNK_BYTES: number = 256 * 1024 - 64;
-  static readonly MAX_FILES: number = 16;
+  // 文件夹会展开成很多文件，上限放宽到能容纳常见目录。
+  static readonly MAX_FILES: number = 2048;
 }

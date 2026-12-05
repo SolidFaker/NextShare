@@ -92,6 +92,26 @@ public sealed class SecureSession : IAsyncDisposable
         }
     }
 
+    /// <summary>发送原始二进制帧（输入事件用）：不占 JSON 序号。</summary>
+    public async Task SendRawBinaryAsync(byte[] frame, CancellationToken cancellationToken = default)
+    {
+        if (!IsConnected)
+        {
+            throw new InvalidOperationException("The secure session is closed.");
+        }
+
+        await writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ProtocolCodec.WriteFrameAsync(stream, frame, cancellationToken).ConfigureAwait(false);
+            lastSentAt = Stopwatch.GetTimestamp();
+        }
+        finally
+        {
+            writeLock.Release();
+        }
+    }
+
     public Task SendSyntheticAsync(uint probeId, CancellationToken cancellationToken = default)
     {
         return SendMessageAsync(ProtocolMessageTypes.Synthetic,
