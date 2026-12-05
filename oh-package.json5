@@ -1,6 +1,9 @@
 {
   "modelVersion": "26.0.0",
-  "description": "Please describe the basic information.",
+  "name": "nextshare",
+  "version": "0.1.0",
+  "description": "Windows 与 HarmonyOS 之间的键鼠与剪贴板互通",
+  "license": "MIT",
   "dependencies": {
   },
   "devDependencies": {

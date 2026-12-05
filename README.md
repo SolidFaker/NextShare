@@ -1,3 +1,7 @@
+[![CI](https://github.com/SolidFaker/NextShare/actions/workflows/ci.yml/badge.svg)](https://github.com/SolidFaker/NextShare/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/SolidFaker/NextShare?label=release)](https://github.com/SolidFaker/NextShare/releases)
+[![License](https://img.shields.io/github/license/SolidFaker/NextShare)](LICENSE)
+
 # NextShare
 
 在 **Windows** 与 **HarmonyOS** 之间共享一套键盘、鼠标和剪贴板：一套键鼠操作两台设备，鼠标滑过屏幕边界即可切到另一台；剪贴板里的文本与文件也能直接跨设备粘贴。
@@ -92,4 +96,4 @@ hvigorw --mode module -p product=default assembleHap --no-daemon
 
 ## 许可
 
-未指定许可证。如需开源发布，请补充 LICENSE。
+[MIT](LICENSE) © 2026 SolidFaker
