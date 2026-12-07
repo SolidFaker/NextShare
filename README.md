@@ -19,12 +19,17 @@
   - 数据块走独立二进制帧，不套 JSON、不做 base64
   - 拉取窗口按往返时延自适应，用户操作时自动收缩，给键鼠让路
 - **文件管理**：接收到的文件可查看、复制到剪贴板、多选批量删除
+- **华为分享**：手机用系统自带的「华为分享」直接发现这台电脑并发送文件，手机上无需安装任何 App
+  - 兼容 HarmonyOS 的软总线发现：同一局域网内宣告为「接收方」，手机分享面板里会出现这台电脑
+  - 接收端完成 iShare 会话握手（能力协商 → 公钥交换 → RSA 挑战换会话密钥），文件内容全程 AES-GCM 加密
+  - 默认保存到系统「下载」目录，可自行更改
 
 ## 架构
 
 ```
 windows/                      .NET 10 / WPF
   NextShare.Core              协议、TLS 会话、配对、文件传输（无 UI 依赖）
+  NextShare.HuaweiShare       华为分享兼容接收：软总线发现、iShare 握手、DFile 文件接收
   NextShare.Windows           全局输入钩子、剪贴板监听、虚拟文件剪贴板、屏幕布局
   NextShare.App               WPF 界面
   NextShare.Tests             MSTest 单元测试
@@ -35,6 +40,21 @@ entry/                        HarmonyOS 应用（ArkTS，单个 HAP 模块）
   workers/SecureChannelWorker ThreadWorker：TLS、心跳、重连、输入注入
   cpp/                        NAPI：通过 OH_Input_* 做输入注入
 ```
+
+### 华为分享
+
+华为分享和 NextShare 自有的配对通道是**两条互不依赖的路**：前者不需要在手机上装应用，后者才提供键鼠与剪贴板。
+
+- 发现：UDP `5684`，CoAP `POST /device_discover`，明文 JSON
+  - 宣告里 `mode` 必须是 `10`（接收方）；写成 `1`（发现者）手机不会报错，但**永远不会**把它列出来
+  - 能力位只需 `SHARE`（`1 << 8`），`bType=5` 为分享业务
+- 会话：TCP，帧头 24 字节 `[魔数 0xBABEFACE][模块][序号 u64][命令][长度]`
+  - 模块 `8` 走 JSON 控制面（打开、错误），模块 `9` 走 TLV 信封
+  - 变长整数是「最高位标记最后一字节」的七位分组，与 protobuf 语义相反
+  - 信封：`16 字节设备指纹 + 版本 + 协议 + 安全模式 + 附加数据 + 正文`；安全模式 `0` 明文、`2` AES-GCM、`3` RSA 包裹
+  - AES-GCM 使用 16 字节 nonce，.NET 内置实现只接受 12 字节，因此自带一份 GCM（GHASH 按反射约定实现）
+- 身份：RSA-2048，公钥派生设备标识；私钥只存本机
+
 
 ### 传输协议
 

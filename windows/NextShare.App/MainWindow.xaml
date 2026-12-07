@@ -213,7 +213,7 @@
                     </Border>
 
                     <!-- 控制（未连接时先配对，已连接时直接控制） -->
-                    <Border Style="{StaticResource Card}" Margin="0">
+                    <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <Grid>
                                 <TextBlock Style="{StaticResource SectionTitle}" Text="控制"/>
@@ -262,6 +262,29 @@
                                        Visibility="Collapsed"/>
                             <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0" Foreground="#98A1AE"
                                        Text="PIN 仅用于首次配对。重连凭据和固定证书由系统安全保存；证书变化时拒绝连接。"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 华为分享 -->
+                    <Border Style="{StaticResource Card}" Margin="0">
+                        <StackPanel>
+                            <TextBlock Text="华为分享" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                       Text="手机用系统自带的「华为分享」就能发现这台电脑并直接发送文件，手机上不需要装任何应用。"/>
+                            <CheckBox x:Name="HuaweiShareToggle" Content="开启华为分享接收"
+                                      Style="{StaticResource CheckToggle}" Margin="0,12,0,0"
+                                      Checked="OnHuaweiShareChanged" Unchecked="OnHuaweiShareChanged"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <TextBlock Text="接收目录" Style="{StaticResource FieldLabel}" Width="72"/>
+                                <TextBlock x:Name="HuaweiSavePathText" Style="{StaticResource Hint}"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="240"
+                                           VerticalAlignment="Center"/>
+                                <Button Content="更改" Style="{StaticResource SecondaryButton}"
+                                        Height="30" Padding="14,0" Margin="10,0,0,0"
+                                        Click="OnHuaweiSavePathClick"/>
+                            </StackPanel>
+                            <TextBlock x:Name="HuaweiStatusText" Style="{StaticResource Hint}" Margin="0,10,0,0"
+                                       Text="未开启。"/>
                         </StackPanel>
                     </Border>
 

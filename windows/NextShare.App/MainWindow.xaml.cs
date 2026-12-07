@@ -1,9 +1,11 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using NextShare.Core.Networking;
 using NextShare.Core.Protocol;
 using NextShare.Core.Security;
+using NextShare.HuaweiShare;
 using NextShare.Windows.Clipboard;
 using NextShare.Windows.Input;
 using NextShare.Windows.Layout;
@@ -20,6 +22,10 @@ public partial class MainWindow : Window
     private readonly List<ScreenLayoutItem> layoutItems = [];
     private readonly TrayIconService trayIcon;
     private VirtualFileClipboard? virtualClipboard;
+    private HuaweiSettings? huaweiSettings;
+    private HuaweiShareService? huaweiService;
+    private HuaweiIdentity? huaweiIdentity;
+    private bool huaweiReady;
     private bool exitRequested;
     private bool cleanupStarted;
     private bool remoteMode;
@@ -53,6 +59,117 @@ public partial class MainWindow : Window
         RefreshLayout();
         ApplyLayout();
         trayIcon = new TrayIconService(RestoreFromTray, ExitFromTray);
+        InitializeHuaweiShare();
+    }
+
+    /// <summary>
+    /// 华为分享是 NextShare 的一个附加接收通道：手机系统自带的分享面板直接发现这台电脑。
+    /// 它和配对后的键鼠/剪贴板互不依赖，可以单独开关。
+    /// </summary>
+    private void InitializeHuaweiShare()
+    {
+        string directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NextShare");
+        huaweiSettings = new HuaweiSettings(directory).Load();
+        HuaweiSavePathText.Text = huaweiSettings.EffectiveReceiveDirectory();
+        huaweiReady = true;
+        HuaweiShareToggle.IsChecked = huaweiSettings.Enabled;
+        HuaweiStatusText.Text = huaweiSettings.Enabled ? "正在启动…" : "未开启。";
+    }
+
+    private void OnHuaweiShareChanged(object sender, RoutedEventArgs eventArgs)
+    {
+        if (!huaweiReady || huaweiSettings is null)
+        {
+            return;
+        }
+
+        bool enabled = HuaweiShareToggle.IsChecked == true;
+        if (enabled)
+        {
+            StartHuaweiShare();
+        }
+        else
+        {
+            StopHuaweiShare();
+            HuaweiStatusText.Text = "未开启。";
+        }
+
+        huaweiSettings.Enabled = enabled;
+        huaweiSettings.Save();
+    }
+
+    private void StartHuaweiShare()
+    {
+        if (huaweiService is not null || huaweiSettings is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string address = EphemeralServerCertificate.GetLocalIPv4Addresses().FirstOrDefault()?.ToString()
+                ?? "127.0.0.1";
+            string directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NextShare");
+            huaweiIdentity = HuaweiIdentity.Load(Path.Combine(directory, "huawei"));
+            huaweiService = new HuaweiShareService(huaweiIdentity, address, Environment.MachineName)
+            {
+                ReceiveDirectory = huaweiSettings.EffectiveReceiveDirectory()
+            };
+            huaweiService.StatusChanged += message =>
+                Dispatcher.BeginInvoke(() => HuaweiStatusText.Text = message);
+            huaweiService.TransferProgress += (done, total) =>
+                Dispatcher.BeginInvoke(() =>
+                {
+                    int percent = total <= 0 ? 0 : (int)Math.Clamp(done * 100 / total, 0, 100);
+                    HuaweiStatusText.Text = $"正在接收 {percent}%（{done / 1024 / 1024} / {total / 1024 / 1024} MB）…";
+                });
+            huaweiService.FilesReceived += files => Dispatcher.BeginInvoke(() =>
+                HuaweiStatusText.Text = $"已接收 {files.Count} 个文件到 {huaweiSettings.EffectiveReceiveDirectory()}。");
+            huaweiService.Start();
+        }
+        catch (Exception exception)
+        {
+            HuaweiStatusText.Text = $"华为分享开启失败：{exception.Message}";
+            StopHuaweiShare();
+        }
+    }
+
+    private void StopHuaweiShare()
+    {
+        huaweiService?.Dispose();
+        huaweiService = null;
+        huaweiIdentity?.Dispose();
+        huaweiIdentity = null;
+    }
+
+    private void OnHuaweiSavePathClick(object sender, RoutedEventArgs eventArgs)
+    {
+        if (huaweiSettings is null)
+        {
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "选择华为分享的接收目录",
+            InitialDirectory = huaweiSettings.EffectiveReceiveDirectory()
+        };
+        if (dialog.ShowDialog(this) != true ||
+            string.IsNullOrWhiteSpace(dialog.FolderName))
+        {
+            return;
+        }
+
+        huaweiSettings.ReceiveDirectory = dialog.FolderName;
+        huaweiSettings.Save();
+        HuaweiSavePathText.Text = huaweiSettings.EffectiveReceiveDirectory();
+        if (huaweiService is not null)
+        {
+            huaweiService.ReceiveDirectory = huaweiSettings.EffectiveReceiveDirectory();
+            HuaweiStatusText.Text = $"接收目录已改为 {huaweiSettings.EffectiveReceiveDirectory()}。";
+        }
     }
 
     /// <summary>提示行为空时整块收起，避免在卡片里留出一行空白。</summary>
@@ -551,6 +668,7 @@ public partial class MainWindow : Window
             harmonyInputInjector.ReleaseAll();
             inputHook.Dispose();
             clipboardMonitor.Dispose();
+            StopHuaweiShare();
             await server.DisposeAsync();
         }
         finally

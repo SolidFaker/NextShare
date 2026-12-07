@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\NextShare.Core\NextShare.Core.csproj" />
+    <ProjectReference Include="..\NextShare.HuaweiShare\NextShare.HuaweiShare.csproj" />
     <ProjectReference Include="..\NextShare.Windows\NextShare.Windows.csproj" />
     <ProjectReference Include="..\NextShare.App\NextShare.App.csproj" />
   </ItemGroup>
