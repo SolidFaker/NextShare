@@ -573,16 +573,11 @@ internal sealed class HuaweiDfileSession
             throw new InvalidDataException("网络信息请求里没有地址字段。");
         }
 
-        if (address.Length == 0 || peerAddress is null)
-        {
-            return;
-        }
-
-        if (!IPAddress.TryParse(Encoding.ASCII.GetString(address), out IPAddress? claimed) ||
-            !Normalize(claimed).Equals(Normalize(peerAddress)))
-        {
-            throw new InvalidDataException("网络信息请求里的地址与当前会话的手机地址不一致。");
-        }
+        // 手机自报的地址与内核看到的来源地址不一致是常态而不是攻击：
+        // 双网卡手机、热点/NAT、IPv4 与 IPv4-mapped IPv6 都会让两者对不上。
+        // 我们从不主动连这个地址，把它当硬性条件会让正常传输整批失败——
+        // 因此只作旁证，真正的边界是下面 AcceptChannel 里对第二条连接的来源校验。
+        _ = AnnouncedAddressMatches(peerAddress, Encoding.ASCII.GetString(address));
     }
 
     private void CheckLogicalAddress(byte[] value)
@@ -601,11 +596,23 @@ internal sealed class HuaweiDfileSession
             return;
         }
 
-        if (!IPAddress.TryParse(Encoding.UTF8.GetString(address), out IPAddress? claimed) ||
-            !Normalize(claimed).Equals(Normalize(peerAddress)))
+        // 同上：逻辑地址只是手机自报的旁证，不一致时继续用内核给出的来源地址。
+        _ = AnnouncedAddressMatches(peerAddress, Encoding.UTF8.GetString(address));
+    }
+
+    /// <summary>
+    /// 手机自报地址与 TCP 来源是否一致。只用于判断，不作为失败条件：
+    /// 两者不一致时我们仍然只信任内核给出的对端地址，因此没有安全损失。
+    /// </summary>
+    internal static bool AnnouncedAddressMatches(IPAddress? peer, string? announced)
+    {
+        if (peer is null || string.IsNullOrWhiteSpace(announced))
         {
-            throw new InvalidDataException("逻辑地址与当前会话的手机地址不一致。");
+            return false;
         }
+
+        return IPAddress.TryParse(announced, out IPAddress? claimed) &&
+            Normalize(claimed).Equals(Normalize(peer));
     }
 
     private byte[] BuildNetworkReply()
@@ -705,6 +712,7 @@ internal sealed class HuaweiDfileSession
     /// <summary>
     /// 手机自报的地址只用来和 TCP 来源互相印证——我们从不主动连它，
     /// 真正的信任边界是控制连接的对端地址与预览/文件连接的对端地址一致。
+    /// 因此这里不一致时**不**中止：多网卡、热点、IPv6 映射都会让它对不上。
     /// </summary>
     private void CheckAdvertisedAddress(JsonElement root, string name)
     {
@@ -714,11 +722,7 @@ internal sealed class HuaweiDfileSession
             return;
         }
 
-        if (IPAddress.TryParse(value.GetString(), out IPAddress? claimed) &&
-            !Normalize(claimed).Equals(Normalize(peerAddress)))
-        {
-            throw new InvalidDataException($"手机自报的 {name} 与本会话的对端地址不一致。");
-        }
+        _ = AnnouncedAddressMatches(peerAddress, value.GetString());
     }
 
 

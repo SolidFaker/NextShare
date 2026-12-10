@@ -53,11 +53,23 @@ public sealed class HuaweiDiscovery : IDisposable
         this.sessionPort = sessionPort;
         this.displayName = displayName;
 
-        socket = new UdpClient();
-        socket.ExclusiveAddressUse = false;
-        socket.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        socket.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
-        socket.EnableBroadcast = true;
+        UdpClient opened = new();
+        try
+        {
+            opened.ExclusiveAddressUse = false;
+            opened.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            opened.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
+            opened.EnableBroadcast = true;
+        }
+        catch (SocketException exception)
+        {
+            opened.Dispose();
+            // 5684 是固定端口：手机只会往这里发广播，没有替代端口可用，
+            // 因此必须把「被谁占了 / 被系统保留」讲清楚，否则用户只会反复试提权。
+            throw new InvalidOperationException(HuaweiPortDiagnostics.Explain(exception, Port), exception);
+        }
+
+        socket = opened;
     }
 
     public event Action<HuaweiPeer>? PeerSeen;

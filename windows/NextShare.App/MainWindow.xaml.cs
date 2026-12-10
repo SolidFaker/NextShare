@@ -131,8 +131,14 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            HuaweiStatusText.Text = $"华为分享开启失败：{exception.Message}";
             StopHuaweiShare();
+            HuaweiStatusText.Text = $"华为分享开启失败：{exception.Message}";
+            // 起不来就把开关退回，避免界面写着「已开启」而实际上没有服务在跑。
+            huaweiReady = false;
+            HuaweiShareToggle.IsChecked = false;
+            huaweiReady = true;
+            huaweiSettings.Enabled = false;
+            huaweiSettings.Save();
         }
     }
 
