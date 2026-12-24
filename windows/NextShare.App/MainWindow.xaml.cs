@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private HuaweiSettings? huaweiSettings;
     private HuaweiShareService? huaweiService;
     private HuaweiIdentity? huaweiIdentity;
+    private CursorHiderWindow? cursorHider;
     private bool huaweiReady;
     private bool exitRequested;
     private bool cleanupStarted;
@@ -55,6 +56,8 @@ public partial class MainWindow : Window
         inputHook.InputCaptured += OnInputCaptured;
         inputHook.BoundarySwitchRequested += enable => Dispatcher.BeginInvoke(() => OnBoundarySwitch(enable));
         LayoutCanvas.LayoutChanged += ApplyLayout;
+        LayoutCanvas.DragHintChanged += OnLayoutDragHintChanged;
+        PreviewKeyDown += OnWindowPreviewKeyDown;
         inputHook.Start();
         RefreshLayout();
         ApplyLayout();
@@ -148,6 +151,42 @@ public partial class MainWindow : Window
         huaweiService = null;
         huaweiIdentity?.Dispose();
         huaweiIdentity = null;
+    }
+
+    /// <summary>远程模式下盖一层透明窗口，让 Windows 光标不再显示。</summary>
+    private void ShowCursorHider()
+    {
+        try
+        {
+            cursorHider ??= new CursorHiderWindow();
+            if (!cursorHider.IsVisible)
+            {
+                cursorHider.Show();
+            }
+
+            // 盖上去还不够：移动消息被钩子吞掉，系统不会再发 WM_SETCURSOR，
+            // 所以要在窗口就位后主动把光标置空（此时光标下的窗口已经属于本进程）。
+            GlobalInputHook.ApplyBlankCursor(true);
+        }
+        catch (Exception)
+        {
+            // 盖不上最多是光标多留一会儿，不该影响控制。
+        }
+    }
+
+    private void HideCursorHider()
+    {
+        try
+        {
+            if (cursorHider is { IsVisible: true })
+            {
+                cursorHider.Hide();
+            }
+        }
+        catch (Exception)
+        {
+            // 关闭阶段的异常忽略。
+        }
     }
 
     private void OnHuaweiSavePathClick(object sender, RoutedEventArgs eventArgs)
@@ -293,13 +332,34 @@ public partial class MainWindow : Window
     private void ApplyLayout()
     {
         var transition = layoutService.GetTransition(layoutItems);
-        inputHook.ConfigureRemoteScreen(transition.Edge, transition.Bounds);
+        inputHook.ConfigureRemoteScreen(transition.Edge, transition.Bounds, transition.Span);
 
         bool hasRemote = layoutItems.Any(item => item.IsRemote);
         LayoutHintText.Text = hasRemote
-            ? $"拖动鸿蒙矩形即可调整方位，当前从「{EdgeLabel(transition.Edge)}」进入，反向穿越返回 Windows。" +
+            ? $"拖动鸿蒙矩形调整方位：靠近会吸附，压住另一块屏幕时松手可换位，Esc 取消。当前从「{EdgeLabel(transition.Edge)}」进入，反向穿越返回 Windows。" +
                 "摆放合适后点「保存排列」记住。"
             : "拖动矩形调整位置，尺寸按分辨率和 PPI 等比显示。配对后显示鸿蒙屏幕。";
+    }
+
+    /// <summary>拖动途中画布给出的实时预览提示（将交换 / 将挤开 / 放到这里）。</summary>
+    private void OnLayoutDragHintChanged(string? hint)
+    {
+        if (hint is not null)
+        {
+            LayoutHintText.Text = hint;
+        }
+        else
+        {
+            ApplyLayout();
+        }
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs eventArgs)
+    {
+        if (eventArgs.Key == System.Windows.Input.Key.Escape && LayoutCanvas.CancelDrag())
+        {
+            eventArgs.Handled = true;
+        }
     }
 
     private static string EdgeLabel(HarmonyEdge edge)
@@ -358,7 +418,8 @@ public partial class MainWindow : Window
 
         remoteMode = true;
         inputHook.SetRemoteMode(true);
-        var entry = RemoteBoundary.EntryRatio(inputHook.HarmonyEdge);
+        ShowCursorHider();
+        var entry = inputHook.LastEntryRatio;
         _ = server.SendMouseNormalizedAsync(entry.X, entry.Y);
         RemoteButton.Content = "停止控制鸿蒙";
         RemoteStatusText.Text = "远程模式：Windows 键鼠正在控制鸿蒙。";
@@ -369,6 +430,7 @@ public partial class MainWindow : Window
         string localStatus = reason ?? "本地模式：已停止远程控制。";
         remoteMode = false;
         inputHook.SetRemoteMode(false, restoreEdge);
+        HideCursorHider();
         RemoteButton.Content = "开始控制鸿蒙";
         RemoteButton.IsEnabled = false;
         RemoteStatusText.Text = hasClient ? $"{localStatus} 正在等待释放确认。" : localStatus;

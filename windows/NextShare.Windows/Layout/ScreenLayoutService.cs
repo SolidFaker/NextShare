@@ -19,7 +19,10 @@ public sealed class ScreenLayoutItem
     public double HeightInches => HeightPx / (double)DensityDpi;
 }
 
-public sealed record ScreenTransition(HarmonyEdge Edge, System.Drawing.Rectangle Bounds);
+/// <summary>
+/// 一次穿越的解算结果：从哪条边进、对应哪块 Windows 屏幕、以及这条边上真正相邻的那一段。
+/// </summary>
+public sealed record ScreenTransition(HarmonyEdge Edge, System.Drawing.Rectangle Bounds, SpanRange Span);
 
 public sealed class ScreenLayoutService
 {
@@ -109,8 +112,8 @@ public sealed class ScreenLayoutService
         var primary = items.FirstOrDefault(item => !item.IsRemote);
         if (remote is null || primary is null)
         {
-            return new ScreenTransition(HarmonyEdge.Right,
-                System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1, 1));
+            var fallback = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1, 1);
+            return new ScreenTransition(HarmonyEdge.Right, fallback, SpanRange.Whole(fallback));
         }
 
         var local = items.Where(item => !item.IsRemote).MinBy(item =>
@@ -129,7 +132,42 @@ public sealed class ScreenLayoutService
         var edge = Math.Abs(deltaX) >= Math.Abs(deltaY)
             ? deltaX >= 0 ? HarmonyEdge.Right : HarmonyEdge.Left
             : deltaY >= 0 ? HarmonyEdge.Bottom : HarmonyEdge.Top;
-        return new ScreenTransition(edge, bounds);
+        return new ScreenTransition(edge, bounds, ComputeSpan(edge, local, remote, bounds));
+    }
+
+    /// <summary>
+    /// 两块屏幕在公共边上的实际重叠区段，换算成该 Windows 屏幕的像素坐标。
+    /// 只在角上相接时退回整条边——否则用户会觉得"怎么推都过不去"。
+    /// </summary>
+    private static SpanRange ComputeSpan(HarmonyEdge edge, ScreenLayoutItem local, ScreenLayoutItem remote,
+        System.Drawing.Rectangle bounds)
+    {
+        bool vertical = edge is HarmonyEdge.Right or HarmonyEdge.Left;
+        double localSize = vertical ? local.HeightInches : local.WidthInches;
+        double remoteSize = vertical ? remote.HeightInches : remote.WidthInches;
+        double localStart = vertical ? local.Y : local.X;
+        double remoteStart = vertical ? remote.Y : remote.X;
+        int pixelCount = vertical ? bounds.Height : bounds.Width;
+        int pixelStart = vertical ? bounds.Top : bounds.Left;
+
+        if (localSize <= 0 || remoteSize <= 0 || pixelCount <= 0)
+        {
+            return vertical ? SpanRange.Whole(bounds) : SpanRange.WholeX(bounds);
+        }
+
+        double overlapStart = Math.Max(localStart, remoteStart);
+        double overlapEnd = Math.Min(localStart + localSize, remoteStart + remoteSize);
+        if (overlapEnd - overlapStart < 0.01)
+        {
+            return vertical ? SpanRange.Whole(bounds) : SpanRange.WholeX(bounds);
+        }
+
+        double factor = pixelCount / localSize;
+        int start = pixelStart + (int)Math.Ceiling((overlapStart - localStart) * factor);
+        int end = pixelStart + (int)Math.Floor((overlapEnd - localStart) * factor) - 1;
+        start = Math.Clamp(start, pixelStart, pixelStart + pixelCount - 1);
+        end = Math.Clamp(end, start, pixelStart + pixelCount - 1);
+        return new SpanRange(start, end);
     }
 
     private static void PlaceDefault(IEnumerable<ScreenLayoutItem> items)

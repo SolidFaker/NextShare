@@ -80,6 +80,11 @@ public sealed class GlobalInputHook : IDisposable
 
     public HarmonyEdge HarmonyEdge { get; set; } = HarmonyEdge.Right;
 
+    /// <summary>本次穿越落在共边范围内的相对位置，用来把光标放到对端屏幕的对应高度。</summary>
+    public (double X, double Y) LastEntryRatio { get; private set; } = (0.5, 0.5);
+
+    private SpanRange remoteSpan;
+
     public GlobalInputHook()
     {
         keyboardCallback = KeyboardCallback;
@@ -118,7 +123,7 @@ public sealed class GlobalInputHook : IDisposable
         }
     }
 
-    public void ConfigureRemoteScreen(HarmonyEdge edge, System.Drawing.Rectangle bounds)
+    public void ConfigureRemoteScreen(HarmonyEdge edge, System.Drawing.Rectangle bounds, SpanRange span)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0)
         {
@@ -127,6 +132,10 @@ public sealed class GlobalInputHook : IDisposable
 
         HarmonyEdge = edge;
         remoteBounds = bounds;
+        // 只有共边的那一段才是物理上走得通的通道；整条边留作兜底。
+        remoteSpan = edge is HarmonyEdge.Right or HarmonyEdge.Left
+            ? (span.Start <= 0 && span.End <= 0 ? SpanRange.Whole(bounds) : span)
+            : (span.Start <= 0 && span.End <= 0 ? SpanRange.WholeX(bounds) : span);
     }
 
     public void SetRemoteMode(bool enabled, bool restoreEdge = false)
@@ -140,9 +149,10 @@ public sealed class GlobalInputHook : IDisposable
             StopMoveFlushTimer();
             if (restoreEdge)
             {
-                var point = RemoteBoundary.RestorePoint(HarmonyEdge, remoteBounds, virtualX, virtualY);
+                var point = RemoteBoundary.RestorePoint(HarmonyEdge, remoteBounds, remoteSpan, virtualX, virtualY);
                 SetCursorPos(point.X, point.Y);
             }
+
             return;
         }
 
@@ -157,6 +167,18 @@ public sealed class GlobalInputHook : IDisposable
             entryX = current.X;
             entryY = current.Y;
         }
+
+        // 纵向/横向先夹进共边区间，光标才不会被锚到"没有屏幕"的那一段上。
+        if (HarmonyEdge is HarmonyEdge.Left or HarmonyEdge.Right)
+        {
+            entryY = remoteSpan.Clamp(entryY);
+        }
+        else
+        {
+            entryX = remoteSpan.Clamp(entryX);
+        }
+
+        LastEntryRatio = RemoteBoundary.EntryRatio(HarmonyEdge, remoteSpan, entryX, entryY);
 
         // 留一点余量：锚点贴着边界时，朝外的一个方向仍要能产生位移。
         anchorX = Math.Clamp(entryX, remoteBounds.Left + AnchorMargin,
@@ -181,9 +203,28 @@ public sealed class GlobalInputHook : IDisposable
         SetCursorPos(anchorX, anchorY);
     }
 
+    /// <summary>
+    /// 把系统光标置空/恢复。必须在界面线程调用，并且调用时「光标下的窗口」属于本进程
+    /// （见 CursorHiderWindow）——SetCursor 只对本线程拥有的窗口生效，
+    /// 这正是直接调 ShowCursor/SetCursor 在后台程序里无效的原因。
+    /// </summary>
+    public static void ApplyBlankCursor(bool blank)
+    {
+        if (blank)
+        {
+            SetCursor(IntPtr.Zero);
+            return;
+        }
+
+        SetCursor(LoadCursor(IntPtr.Zero, (IntPtr)ArrowCursorResource));
+    }
+
+    private const int ArrowCursorResource = 32512;
+
     public void Stop()
     {
         RemoteMode = false;
+        // 退出时必须把系统光标放回来，否则程序退出后桌面上会看不到指针。
         StopMoveFlushTimer();
         if (keyboardHook != IntPtr.Zero)
         {
@@ -276,7 +317,7 @@ public sealed class GlobalInputHook : IDisposable
                 var bounds = System.Windows.Forms.Screen.FromPoint(
                     new System.Drawing.Point(data.point.X, data.point.Y)).Bounds;
                 bool entered = Environment.TickCount64 >= boundaryNotBefore && RemoteBoundary.IsEntry(
-                    HarmonyEdge, bounds, data.point.X, data.point.Y, lastX, lastY);
+                    HarmonyEdge, bounds, remoteSpan, data.point.X, data.point.Y, lastX, lastY);
                 lastX = data.point.X;
                 lastY = data.point.Y;
                 if (entered)
@@ -299,7 +340,7 @@ public sealed class GlobalInputHook : IDisposable
             virtualX += deltaX;
             virtualY += deltaY;
             bool exited = Environment.TickCount64 >= boundaryNotBefore && RemoteBoundary.IsExit(
-                HarmonyEdge, remoteBounds, virtualX, virtualY, deltaX, deltaY);
+                HarmonyEdge, remoteBounds, remoteSpan, virtualX, virtualY, deltaX, deltaY);
             if (exited)
             {
                 BoundarySwitchRequested?.Invoke(false);
@@ -432,6 +473,12 @@ public sealed class GlobalInputHook : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr cursor);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
 }
 
 [StructLayout(LayoutKind.Sequential)]
